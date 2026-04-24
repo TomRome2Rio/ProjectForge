@@ -1,7 +1,7 @@
 """
 text_to_image tool — convert a text prompt to a 2D PNG image.
 
-Two backends are supported:
+Three backends are supported:
 
 1. **stable_diffusion** (default)
    Uses the `diffusers` library to run Stable Diffusion locally.
@@ -10,6 +10,14 @@ Two backends are supported:
 2. **basic**
    Renders the prompt as styled text onto a gradient canvas using Pillow.
    No additional installation required; useful for quick smoke-tests.
+
+3. **ollama**
+   Calls a locally-running Ollama server to decompose the prompt into
+   geometric primitives (circle, ellipse, rectangle) and renders them as
+   a grayscale heightmap PNG (brighter = higher relief).
+   Requires: ``ollama serve`` + at least one model pulled (e.g. llama3.2).
+   Configure via ``OLLAMA_HOST`` and ``OLLAMA_MODEL`` env vars.
+   Falls back to the ``basic`` renderer when the LLM returns no shapes.
 """
 
 from __future__ import annotations
@@ -30,9 +38,11 @@ def run(
     Args:
         prompt: The textual description of the image to generate.
         output_path: File path where the generated PNG will be saved.
-        backend: ``"stable_diffusion"`` (requires diffusers + torch) or
-                 ``"basic"`` (Pillow only, always available).
-        width: Output image width in pixels (used by the basic backend and
+        backend: One of:
+                 ``"stable_diffusion"`` (requires diffusers + torch),
+                 ``"basic"`` (Pillow only, always available), or
+                 ``"ollama"`` (requires a running Ollama server).
+        width: Output image width in pixels (used by the basic/ollama backends and
                passed as a hint to Stable Diffusion).
         height: Output image height in pixels.
 
@@ -46,8 +56,13 @@ def run(
         return _run_stable_diffusion(prompt, output_path, width, height)
     if backend == "basic":
         return _run_basic(prompt, output_path, width, height)
+    if backend == "ollama":
+        return _run_ollama(prompt, output_path, width, height)
 
-    raise ValueError(f"Unknown backend '{backend}'. Choose 'stable_diffusion' or 'basic'.")
+    raise ValueError(
+        f"Unknown backend '{backend}'. "
+        "Choose 'stable_diffusion', 'basic', or 'ollama'."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -177,3 +192,159 @@ def _draw_wrapped_text(draw, text: str, font, img_width: int, img_height: int) -
         # Shadow
         draw.text((x + 2, y + 2), line, font=font, fill=(0, 0, 0))
         draw.text((x, y), line, font=font, fill=(255, 255, 255))
+
+
+# ---------------------------------------------------------------------------
+# Backend: Ollama (locally-hosted LLM → geometric heightmap)
+# ---------------------------------------------------------------------------
+
+def _run_ollama(prompt: str, output_path: str, width: int, height: int) -> dict:
+    """Ask a local Ollama LLM to describe the object as geometric shapes, then
+    render those shapes as a grayscale heightmap PNG (brightness = Z height).
+
+    The Ollama server must be running (``ollama serve``) and at least one model
+    must be available (``ollama pull llama3.2``).
+
+    Environment variables:
+        OLLAMA_HOST  — base URL of the Ollama server
+                       (default: ``http://localhost:11434``)
+        OLLAMA_MODEL — model name to use for geometry description
+                       (default: ``llama3.2``)
+
+    Falls back to the ``basic`` renderer when the LLM returns no parseable shapes.
+
+    Raises:
+        ConnectionError: When the Ollama server is not reachable.
+    """
+    host = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+    model = os.environ.get("OLLAMA_MODEL", "llama3.2")
+
+    shapes = _query_ollama_geometry(prompt, host, model)
+    return _render_geometry_heightmap(shapes, prompt, output_path, width, height, model)
+
+
+def _query_ollama_geometry(prompt: str, host: str, model: str) -> list[dict]:
+    """Call the Ollama ``/api/generate`` endpoint and parse the JSON shape list.
+
+    Returns a (possibly empty) list of shape dicts.
+    Raises ``ConnectionError`` when the server cannot be reached.
+    """
+    import json
+    import urllib.error
+    import urllib.request
+
+    system_prompt = (
+        "You are a 3D printing design assistant. "
+        "Convert the user's object description into JSON geometry for a 2D heightmap. "
+        "Output ONLY valid JSON matching this schema (no markdown, no explanation):\n"
+        '{"shapes": [{"type": "circle", "cx": 0.5, "cy": 0.5, "r": 0.3, "height": 0.9}]}\n'
+        "Supported shape types:\n"
+        "  circle     — cx, cy (centre, 0-1), r (radius, 0-1), height (0-1)\n"
+        "  ellipse    — cx, cy (centre, 0-1), rx, ry (radii, 0-1), height (0-1)\n"
+        "  rectangle  — x, y (top-left, 0-1), w, h (size, 0-1), height (0-1)\n"
+        "height=1.0 means maximum relief height; height=0.0 means flat/background."
+    )
+
+    payload = json.dumps({
+        "model": model,
+        "prompt": prompt,
+        "system": system_prompt,
+        "stream": False,
+        "format": "json",
+    }).encode()
+
+    req = urllib.request.Request(
+        f"{host}/api/generate",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read())
+    except (urllib.error.URLError, OSError) as exc:
+        raise ConnectionError(
+            f"Ollama is not running or unreachable at '{host}'.\n"
+            "  Start the server :  ollama serve\n"
+            "  Pull a model     :  ollama pull llama3.2\n"
+            "  Custom URL       :  export OLLAMA_HOST=http://<host>:<port>\n"
+            f"Original error: {exc}"
+        ) from exc
+
+    raw_response = data.get("response", "{}")
+    try:
+        geometry = json.loads(raw_response)
+        shapes = geometry.get("shapes", [])
+        if not isinstance(shapes, list):
+            shapes = []
+    except (json.JSONDecodeError, AttributeError):
+        shapes = []
+
+    return shapes
+
+
+def _render_geometry_heightmap(
+    shapes: list[dict],
+    prompt: str,
+    output_path: str,
+    width: int,
+    height: int,
+    model: str,
+) -> dict:
+    """Render a list of shape descriptors as a grayscale heightmap PNG.
+
+    Each shape's ``height`` value (0–1) maps directly to pixel brightness
+    (0 = black = lowest relief; 255 = white = highest relief).
+
+    Falls back to ``_run_basic`` when *shapes* is empty.
+    """
+    from PIL import Image, ImageDraw  # type: ignore[import]
+
+    if not shapes:
+        result = _run_basic(prompt, output_path, width, height)
+        result["backend_used"] = f"ollama->basic (model={model}, no valid shapes returned)"
+        return result
+
+    img = Image.new("L", (width, height), 0)  # black background (lowest)
+    draw = ImageDraw.Draw(img)
+
+    for shape in shapes:
+        if not isinstance(shape, dict):
+            continue
+
+        shape_type = str(shape.get("type", "")).lower()
+        try:
+            gray = max(0, min(255, int(float(shape.get("height", 0.5)) * 255)))
+        except (TypeError, ValueError):
+            gray = 128
+
+        try:
+            if shape_type in ("circle", "ellipse"):
+                cx = int(float(shape.get("cx", 0.5)) * width)
+                cy = int(float(shape.get("cy", 0.5)) * height)
+                if shape_type == "circle":
+                    r = float(shape.get("r", 0.2))
+                    rx = int(r * width)
+                    ry = int(r * height)
+                else:
+                    rx = int(float(shape.get("rx", 0.2)) * width)
+                    ry = int(float(shape.get("ry", 0.2)) * height)
+                draw.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=gray)
+
+            elif shape_type == "rectangle":
+                x = int(float(shape.get("x", 0.1)) * width)
+                y = int(float(shape.get("y", 0.1)) * height)
+                w = int(float(shape.get("w", 0.8)) * width)
+                h_px = int(float(shape.get("h", 0.8)) * height)
+                draw.rectangle([x, y, x + w, y + h_px], fill=gray)
+
+        except (TypeError, ValueError):
+            continue
+
+    img.save(output_path)
+    return {
+        "status": "success",
+        "output_path": output_path,
+        "backend_used": f"ollama (model={model}, shapes={len(shapes)})",
+    }

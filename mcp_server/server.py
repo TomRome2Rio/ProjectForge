@@ -62,7 +62,8 @@ def text_to_image(
     backend: Annotated[
         str,
         "Image generation backend: 'stable_diffusion' (requires diffusers + torch, "
-        "see README) or 'basic' (Pillow only, always available)",
+        "see README), 'basic' (Pillow only, always available), or "
+        "'ollama' (requires a running Ollama server, see README)",
     ] = "stable_diffusion",
     width: Annotated[int, "Output image width in pixels"] = 512,
     height: Annotated[int, "Output image height in pixels"] = 512,
@@ -71,7 +72,9 @@ def text_to_image(
 
     Use ``backend='basic'`` for a quick test without a GPU; use
     ``backend='stable_diffusion'`` for high-quality AI-generated images
-    (requires diffusers + torch — see README §'External Dependencies').
+    (requires diffusers + torch — see README §'External Dependencies'); use
+    ``backend='ollama'`` for a locally-hosted LLM that renders geometric
+    heightmaps without a GPU (requires ``ollama serve`` — see README).
     """
     return _text_to_image_mod.run(
         prompt=prompt,

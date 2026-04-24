@@ -81,6 +81,138 @@ class TestTextToImage:
 
 
 # ---------------------------------------------------------------------------
+# text_to_image — Ollama backend
+# ---------------------------------------------------------------------------
+
+class TestTextToImageOllama:
+    """Tests for the ollama backend; Ollama API calls are mocked."""
+
+    def _make_fake_urlopen(self, monkeypatch, response_body: bytes):
+        """Patch urllib.request.urlopen to return *response_body* as the response."""
+        import urllib.request
+
+        class _FakeResponse:
+            def read(self):
+                return response_body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _FakeResponse())
+
+    def test_ollama_unavailable_raises_connection_error(self, tmp_path, monkeypatch):
+        """When Ollama is not running, a clear ConnectionError should be raised."""
+        import urllib.error
+        import urllib.request
+
+        def _raise(*args, **kwargs):
+            raise urllib.error.URLError("Connection refused")
+
+        monkeypatch.setattr(urllib.request, "urlopen", _raise)
+
+        from mcp_server.tools.text_to_image import run
+
+        with pytest.raises(ConnectionError, match="[Oo]llama"):
+            run(prompt="a red cube", output_path=str(tmp_path / "out.png"), backend="ollama")
+
+    def test_ollama_invalid_json_falls_back_to_basic(self, tmp_path, monkeypatch):
+        """When Ollama returns unparseable JSON, fall back to the basic renderer."""
+        import json
+
+        response_body = json.dumps({"response": "not valid json {{{"}).encode()
+        self._make_fake_urlopen(monkeypatch, response_body)
+
+        from mcp_server.tools.text_to_image import run
+
+        out = str(tmp_path / "out.png")
+        result = run(prompt="a sphere", output_path=out, backend="ollama")
+
+        assert result["status"] == "success"
+        assert "ollama" in result["backend_used"]
+        assert result["backend_used"].startswith("ollama->basic")
+        assert Path(out).is_file()
+
+    def test_ollama_empty_shapes_falls_back_to_basic(self, tmp_path, monkeypatch):
+        """When Ollama returns an empty shapes list, fall back to the basic renderer."""
+        import json
+
+        response_body = json.dumps({"response": json.dumps({"shapes": []})}).encode()
+        self._make_fake_urlopen(monkeypatch, response_body)
+
+        from mcp_server.tools.text_to_image import run
+
+        out = str(tmp_path / "out.png")
+        result = run(prompt="a cube", output_path=out, backend="ollama")
+
+        assert result["status"] == "success"
+        assert result["backend_used"].startswith("ollama->basic")
+        assert Path(out).is_file()
+
+    def test_ollama_circle_renders_grayscale_heightmap(self, tmp_path, monkeypatch):
+        """A valid circle shape should produce a grayscale (mode=L) PNG."""
+        import json
+
+        shapes = [{"type": "circle", "cx": 0.5, "cy": 0.5, "r": 0.3, "height": 0.9}]
+        response_body = json.dumps(
+            {"response": json.dumps({"shapes": shapes})}
+        ).encode()
+        self._make_fake_urlopen(monkeypatch, response_body)
+
+        from mcp_server.tools.text_to_image import run
+
+        out = str(tmp_path / "out.png")
+        result = run(prompt="a sphere", output_path=out, backend="ollama")
+
+        assert result["status"] == "success"
+        assert "ollama" in result["backend_used"]
+        assert "shapes=1" in result["backend_used"]
+        img = Image.open(out)
+        assert img.mode == "L", "Ollama backend should produce a grayscale (L-mode) heightmap"
+        assert img.size == (512, 512)
+
+    def test_ollama_multiple_shapes_render(self, tmp_path, monkeypatch):
+        """Multiple shapes (circle, ellipse, rectangle) should all render without error."""
+        import json
+
+        shapes = [
+            {"type": "circle", "cx": 0.5, "cy": 0.5, "r": 0.3, "height": 0.9},
+            {"type": "ellipse", "cx": 0.2, "cy": 0.8, "rx": 0.15, "ry": 0.1, "height": 0.5},
+            {"type": "rectangle", "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.2, "height": 0.3},
+        ]
+        response_body = json.dumps(
+            {"response": json.dumps({"shapes": shapes})}
+        ).encode()
+        self._make_fake_urlopen(monkeypatch, response_body)
+
+        from mcp_server.tools.text_to_image import run
+
+        out = str(tmp_path / "out.png")
+        result = run(
+            prompt="a tower on a rectangular base",
+            output_path=out,
+            backend="ollama",
+            width=256,
+            height=256,
+        )
+
+        assert result["status"] == "success"
+        assert "shapes=3" in result["backend_used"]
+        img = Image.open(out)
+        assert img.mode == "L"
+        assert img.size == (256, 256)
+
+    def test_ollama_unknown_backend_raises(self, tmp_path):
+        """Passing an unrecognised backend name should raise ValueError."""
+        from mcp_server.tools.text_to_image import run
+
+        with pytest.raises(ValueError, match="Unknown backend"):
+            run(prompt="x", output_path=str(tmp_path / "x.png"), backend="invalid")
+
+
+# ---------------------------------------------------------------------------
 # image_to_mesh
 # ---------------------------------------------------------------------------
 

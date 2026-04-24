@@ -58,7 +58,7 @@ EOF
 
 | Step | Tool | Input | Output | Always available? |
 |------|------|-------|--------|------------------|
-| 1 | `text_to_image` | text prompt | PNG image | ✅ (`basic` backend) / ⚠️ (`stable_diffusion` backend needs GPU) |
+| 1 | `text_to_image` | text prompt | PNG image | ✅ (`basic` backend) / ⚠️ (`stable_diffusion` backend needs GPU) / ⚠️ (`ollama` backend needs local Ollama) |
 | 2 | `image_to_mesh` | PNG image | STL mesh | ✅ |
 | 3 | `optimize_mesh` | STL mesh | repaired + simplified STL | ✅ |
 | 4 | `validate_mesh` | STL mesh | printability report (dict) | ✅ |
@@ -131,7 +131,7 @@ Converts a text prompt to a 2-D PNG image.
 |-----------|------|---------|-------------|
 | `prompt` | `str` | — | Textual description of the image to generate |
 | `output_path` | `str` | `"output.png"` | Destination path for the PNG |
-| `backend` | `str` | `"stable_diffusion"` | `"stable_diffusion"` or `"basic"` |
+| `backend` | `str` | `"stable_diffusion"` | `"stable_diffusion"`, `"basic"`, or `"ollama"` |
 | `width` | `int` | `512` | Output width in pixels |
 | `height` | `int` | `512` | Output height in pixels |
 
@@ -140,6 +140,8 @@ Converts a text prompt to a 2-D PNG image.
 > ⚠️ The `stable_diffusion` backend requires additional software — see
 > [External Dependencies](#text_to_image--stable-diffusion).
 > Use `backend="basic"` to test the rest of the pipeline without a GPU.
+> Use `backend="ollama"` for a no-GPU local option — see
+> [External Dependencies](#text_to_image--ollama).
 
 ---
 
@@ -261,8 +263,55 @@ StableDiffusionPipeline.from_pretrained("runwayml/stable-diffusion-v1-5")
 | Tool | Notes |
 |------|-------|
 | [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp) | C++ implementation, lighter weight, no Python wrapper required |
-| [Ollama](https://ollama.com) | Runs LLaVA / multimodal models; add an `ollama` backend in `tools/text_to_image.py` |
 | [ComfyUI](https://github.com/comfyanonymous/ComfyUI) | Full local diffusion UI; expose its REST API as a backend |
+
+---
+
+### `text_to_image` — Ollama
+
+The `ollama` backend uses a **locally-running [Ollama](https://ollama.com) instance** to
+interpret the prompt as a set of geometric shapes (circles, ellipses, rectangles) and
+renders them as a **grayscale heightmap PNG**:
+
+- Bright pixels → high relief in the final 3-D mesh.
+- No GPU is required — any LLM model can be used.
+- The backend falls back to the `basic` renderer when the model returns no parseable shapes.
+
+**Setup:**
+
+```bash
+# 1. Install Ollama from https://ollama.com/download (macOS/Linux/Windows)
+
+# 2. Start the server (runs in the background by default)
+ollama serve
+
+# 3. Pull a model — any instruct-tuned model works well
+ollama pull llama3.2
+```
+
+**Use it:**
+
+```python
+from mcp_server.tools.text_to_image import run
+
+result = run("a pyramid on a flat base", output_path="/tmp/img.png", backend="ollama")
+print(result["backend_used"])
+# → "ollama (model=llama3.2, shapes=3)"
+```
+
+**Environment variables:**
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `OLLAMA_HOST` | `http://localhost:11434` | Base URL of the Ollama server |
+| `OLLAMA_MODEL` | `llama3.2` | Model used for geometry description |
+
+```bash
+# Use a different model or a remote server
+export OLLAMA_MODEL=mistral
+export OLLAMA_HOST=http://192.168.1.100:11434
+python -m mcp_server.server
+```
 
 ---
 
