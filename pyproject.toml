@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "projectforge-mcp-server"
+version = "0.1.0"
+description = "MCP server — text-to-image-to-3D-mesh pipeline for printable models"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.0.0",
+    "Pillow>=10.0.0",
+    "trimesh>=4.0.0",
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "networkx>=3.0",
+    "fast-simplification>=0.1.6",
+]
+
+[project.optional-dependencies]
+stable-diffusion = [
+    "diffusers>=0.21.0",
+    "transformers>=4.30.0",
+    "accelerate>=0.20.0",
+    "torch>=2.0.0",
+]
+advanced-mesh = [
+    "pymeshlab>=2023.12",
+]
+dev = [
+    "pytest>=7.0",
+]
+
+[project.scripts]
+projectforge-mcp = "mcp_server.server:mcp.run"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["mcp_server*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
