@@ -1,0 +1,27 @@
+# Core — always required
+mcp>=1.0.0
+Pillow>=10.0.0
+trimesh>=4.0.0
+numpy>=1.24.0
+scipy>=1.10.0
+networkx>=3.0
+fast-simplification>=0.1.6
+
+# ─── Optional: text_to_image / stable_diffusion backend ──────────────────────
+# Install these to enable AI-generated images via Stable Diffusion.
+# A CUDA-capable GPU (≥6 GB VRAM) is strongly recommended.
+#
+#   pip install diffusers transformers accelerate torch
+#
+# diffusers>=0.21.0
+# transformers>=4.30.0
+# accelerate>=0.20.0
+# torch>=2.0.0
+
+# ─── Optional: optimize_mesh / advanced remeshing ────────────────────────────
+# Install PyMeshLab for isotropic remeshing, thickness analysis, and
+# other MeshLab-powered operations not available in trimesh.
+#
+#   pip install pymeshlab
+#
+# pymeshlab>=2023.12
